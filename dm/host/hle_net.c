@@ -307,8 +307,14 @@ int dm_sk_connect(int fd, const void *a, unsigned n) {
     else if (g_efd[fd].host_fd >= 0) {
         if (disconnect) {
             struct sockaddr sa = {0}; sa.sa_family = AF_UNSPEC;
-            if (connect(g_efd[fd].host_fd, &sa, sizeof sa) < 0) r = sk_error(sk_errno_host(errno));
-            else { g_efd[fd].connected = 0; g_efd[fd].peer_addr = 0; g_efd[fd].peer_port = 0; }
+            int q = connect(g_efd[fd].host_fd, &sa, sizeof sa);
+            // Darwin may dissolve a UDP peer association but report EAFNOSUPPORT or EINVAL.
+            // Both errors are documented/observed as harmless for AF_UNSPEC disconnect.
+            if (q < 0 && errno != EAFNOSUPPORT && errno != EINVAL) r = sk_error(sk_errno_host(errno));
+            else {
+                g_efd[fd].connected = 0; g_efd[fd].peer_addr = 0; g_efd[fd].peer_port = 0;
+                t_skerr = 0;
+            }
         } else {
             if (!addr) addr = 0x7f000001;   // preserve the offline service's zero-address loopback convention
             struct sockaddr_in sa = {0}; sa.sin_family = AF_INET; sa.sin_port = htons(port); sa.sin_addr.s_addr = htonl(addr);

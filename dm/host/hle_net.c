@@ -146,6 +146,9 @@ static void *sk_net_worker(void *unused) {
                     break;
                 }
                 if (flen >= sizeof from && from.sin_family == AF_INET &&
+                    (!g_efd[fd].connected ||
+                     (ntohl(from.sin_addr.s_addr) == g_efd[fd].peer_addr &&
+                      ntohs(from.sin_port) == g_efd[fd].peer_port)) &&
                     g_efd[fd].packets < SK_PACKET_MAX &&
                     (size_t)got <= (size_t)g_efd[fd].rcvbuf &&
                     g_efd[fd].queued <= (size_t)g_efd[fd].rcvbuf - (size_t)got) {
@@ -305,25 +308,24 @@ int dm_sk_connect(int fd, const void *a, unsigned n) {
     if (!sk_udp_locked(fd)) r = sk_error(SK_EBADF);
 #ifdef SK_POSIX_NET
     else if (g_efd[fd].host_fd >= 0) {
+        // Keep UDP unconnected at the host layer. Darwin's AF_UNSPEC disconnect
+        // behavior is inconsistent; virtual peer filtering is handled by the worker.
         if (disconnect) {
-            struct sockaddr sa = {0}; sa.sa_family = AF_UNSPEC;
-            int q = connect(g_efd[fd].host_fd, &sa, sizeof sa);
-            // Darwin may dissolve a UDP peer association but report EAFNOSUPPORT or EINVAL.
-            // Both errors are documented/observed as harmless for AF_UNSPEC disconnect.
-            if (q < 0 && errno != EAFNOSUPPORT && errno != EINVAL) r = sk_error(sk_errno_host(errno));
-            else {
-                g_efd[fd].connected = 0; g_efd[fd].peer_addr = 0; g_efd[fd].peer_port = 0;
-                t_skerr = 0;
-            }
+            g_efd[fd].connected = 0; g_efd[fd].peer_addr = 0; g_efd[fd].peer_port = 0;
         } else {
             if (!addr) addr = 0x7f000001;   // preserve the offline service's zero-address loopback convention
-            struct sockaddr_in sa = {0}; sa.sin_family = AF_INET; sa.sin_port = htons(port); sa.sin_addr.s_addr = htonl(addr);
-            if (connect(g_efd[fd].host_fd, (struct sockaddr *)&sa, sizeof sa) < 0) r = sk_error(sk_errno_host(errno));
-            else {
-                g_efd[fd].connected = 1; g_efd[fd].peer_addr = addr; g_efd[fd].peer_port = port;
-                socklen_t len = sizeof sa;
-                if (getsockname(g_efd[fd].host_fd, (struct sockaddr *)&sa, &len) == 0) { g_efd[fd].addr = ntohl(sa.sin_addr.s_addr); g_efd[fd].port = ntohs(sa.sin_port); }
+            if (!g_efd[fd].port) {
+                struct sockaddr_in local = {0}; local.sin_family = AF_INET;
+                if (bind(g_efd[fd].host_fd, (struct sockaddr *)&local, sizeof local) < 0)
+                    r = sk_error(sk_errno_host(errno));
+                else {
+                    socklen_t len = sizeof local;
+                    if (getsockname(g_efd[fd].host_fd, (struct sockaddr *)&local, &len) < 0)
+                        r = sk_error(sk_errno_host(errno));
+                    else { g_efd[fd].addr = ntohl(local.sin_addr.s_addr); g_efd[fd].port = ntohs(local.sin_port); }
+                }
             }
+            if (!r) { g_efd[fd].connected = 1; g_efd[fd].peer_addr = addr; g_efd[fd].peer_port = port; }
         }
     }
 #endif
@@ -338,10 +340,12 @@ int dm_sk_name(int fd, void *a, unsigned *n, int peer) {
     else if (peer && !g_efd[fd].connected) r = sk_error(SK_ENOTCONN);
 #ifdef SK_POSIX_NET
     else if (g_efd[fd].host_fd >= 0) {
-        struct sockaddr_in sa = {0}; socklen_t len = sizeof sa;
-        int q = peer ? getpeername(g_efd[fd].host_fd, (struct sockaddr *)&sa, &len) : getsockname(g_efd[fd].host_fd, (struct sockaddr *)&sa, &len);
-        if (q < 0) r = sk_error(sk_errno_host(errno));
-        else r = sk_addr_write(a, n, ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port));
+        if (peer) r = sk_addr_write(a, n, g_efd[fd].peer_addr, g_efd[fd].peer_port);
+        else {
+            struct sockaddr_in sa = {0}; socklen_t len = sizeof sa;
+            if (getsockname(g_efd[fd].host_fd, (struct sockaddr *)&sa, &len) < 0) r = sk_error(sk_errno_host(errno));
+            else r = sk_addr_write(a, n, ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port));
+        }
     }
 #endif
     else r = sk_addr_write(a, n, peer ? g_efd[fd].peer_addr : g_efd[fd].addr, peer ? g_efd[fd].peer_port : g_efd[fd].port);
@@ -352,10 +356,11 @@ int dm_sk_shutdown(int fd, int how) {
     if (!sk_udp_locked(fd)) r = sk_error(SK_EBADF);
     else if (how < 0 || how > 2) r = sk_error(SK_EINVAL);
     else if (!g_efd[fd].connected) r = sk_error(SK_ENOTCONN);
-#ifdef SK_POSIX_NET
-    else if (g_efd[fd].host_fd >= 0 && shutdown(g_efd[fd].host_fd, how) < 0) r = sk_error(sk_errno_host(errno));
-#endif
-    else { if (how != 1) g_efd[fd].shut_read = 1; if (how != 0) g_efd[fd].shut_write = 1; pthread_cond_broadcast(&g_efd_c); }
+    else {
+        if (how != 1) g_efd[fd].shut_read = 1;
+        if (how != 0) g_efd[fd].shut_write = 1;
+        pthread_cond_broadcast(&g_efd_c);
+    }
     pthread_mutex_unlock(&g_efd_m); return r;
 }
 int dm_sk_fcntl(int fd, int cmd, int value) {
@@ -436,13 +441,11 @@ long dm_sk_sendto(int fd, const void *data, unsigned long n, int flags, const vo
         int native = g_efd[fd].host_fd, connected = g_efd[fd].connected, shut = g_efd[fd].shut_write;
         if (shut) { pthread_mutex_unlock(&g_efd_m); return sk_error(32); }
         if (!a && !connected) { pthread_mutex_unlock(&g_efd_m); return sk_error(39); }
-        if (a && !port) { pthread_mutex_unlock(&g_efd_m); return sk_error(SK_EINVAL); }
+        if (!a) { addr = g_efd[fd].peer_addr; port = g_efd[fd].peer_port; }
+        if (!port) { pthread_mutex_unlock(&g_efd_m); return sk_error(SK_EINVAL); }
         ssize_t sent;
-        if (!a) sent = send(native, data, (size_t)n, MSG_DONTWAIT);
-        else {
-            struct sockaddr_in sa = {0}; sa.sin_family = AF_INET; sa.sin_port = htons(port); sa.sin_addr.s_addr = htonl(addr);
-            sent = sendto(native, data, (size_t)n, MSG_DONTWAIT, (struct sockaddr *)&sa, sizeof sa);
-        }
+        struct sockaddr_in sa = {0}; sa.sin_family = AF_INET; sa.sin_port = htons(port); sa.sin_addr.s_addr = htonl(addr);
+        sent = sendto(native, data, (size_t)n, MSG_DONTWAIT, (struct sockaddr *)&sa, sizeof sa);
         if (sent < 0) {
             int e = errno; pthread_mutex_unlock(&g_efd_m); return sk_error(sk_errno_host(e));
         }

@@ -106,6 +106,8 @@ int main(void) {
     assert(received > 0 && received <= SK_PACKET_MAX);
 
     // A close wakes a blocked receive with EBADF even when the virtual descriptor number is immediately reused.
+    // other was switched to nonblocking by F_SETFL above, so a recv would return EAGAIN at once. Restore blocking mode first.
+    assert(h_nsk_Fcntl(other, 4, 0) == 0 && h_nsk_Fcntl(other, 3, 0) == 0);
     wait_arg arg = {.fd = other};
     assert(pthread_create(&thread, NULL, receiver, &arg) == 0);
     while (!atomic_load(&arg.entered)) dm_guest_sleep_ns(1000000);
@@ -113,6 +115,7 @@ int main(void) {
     assert(h_sk_Close(other) == 0);
     int reused = h_nsk_Socket(2, 2, 17); assert(reused == other);
     pthread_join(thread, NULL);
+    if (!(arg.result == -1 && arg.error == SK_EBADF)) fprintf(stderr, "blocked recv woken by close: result=%ld error=%d (expected -1/%d)\n", arg.result, arg.error, (int)SK_EBADF);
     assert(arg.result == -1 && arg.error == SK_EBADF);
 
     // Receive timeout, unsupported socket options, and unsupported families/types retain Horizon error semantics.

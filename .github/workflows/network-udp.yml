@@ -43,5 +43,7 @@ jobs:
           make -C dm/host/tests GAME="$GAME" -j3 build/t_net_loopback build/t_net_eventfd
       - name: Run network tests
         run: |
-          dm/host/tests/build/t_net_loopback
-          dm/host/tests/build/t_net_eventfd
+          status=0
+          dm/host/tests/build/t_net_loopback || status=1
+          dm/host/tests/build/t_net_eventfd || status=1
+          exit $status

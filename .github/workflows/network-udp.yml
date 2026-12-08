@@ -1,0 +1,47 @@
+name: network-udp
+
+on:
+  pull_request:
+    paths:
+      - 'dm/host/hle_net.c'
+      - 'dm/host/hle_net.h'
+      - 'dm/host/tests/t_net_loopback.c'
+      - 'dm/host/tests/t_net_eventfd.c'
+      - '.github/workflows/network-udp.yml'
+  push:
+    branches: [work/online-hybrid-udp]
+    paths:
+      - 'dm/host/hle_net.c'
+      - 'dm/host/hle_net.h'
+      - 'dm/host/tests/t_net_loopback.c'
+      - 'dm/host/tests/t_net_eventfd.c'
+      - '.github/workflows/network-udp.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  GAME: 010035F022078000
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  udp:
+    name: POSIX UDP and EventFd tests
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build targeted network tests
+        run: |
+          make -C dm/host/tests GAME="$GAME" -j3 build/t_net_loopback build/t_net_eventfd
+      - name: Run network tests
+        run: |
+          dm/host/tests/build/t_net_loopback
+          dm/host/tests/build/t_net_eventfd

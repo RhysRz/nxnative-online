@@ -1,4 +1,4 @@
-// nn::socket::EventFd offline (hle_net.c): the local descriptor gRPC needs to wake its poll engine. Remote networking stays unavailable.
+// nn::socket::EventFd counter semantics (hle_net.c): independent of the host-backed UDP transport.
 #include "../hle_net.c"
 __thread _Atomic int dm_host_work;
 #include <assert.h>

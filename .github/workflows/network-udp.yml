@@ -7,6 +7,7 @@ on:
       - 'dm/host/hle_net.h'
       - 'dm/host/tests/t_net_loopback.c'
       - 'dm/host/tests/t_net_eventfd.c'
+      - 'dm/host/tests/t_net_trace.c'
       - '.github/workflows/network-udp.yml'
   push:
     branches: [work/online-hybrid-udp]
@@ -15,6 +16,7 @@ on:
       - 'dm/host/hle_net.h'
       - 'dm/host/tests/t_net_loopback.c'
       - 'dm/host/tests/t_net_eventfd.c'
+      - 'dm/host/tests/t_net_trace.c'
       - '.github/workflows/network-udp.yml'
   workflow_dispatch:
 
@@ -40,10 +42,11 @@ jobs:
           persist-credentials: false
       - name: Build targeted network tests
         run: |
-          make -C dm/host/tests GAME="$GAME" -j3 build/t_net_loopback build/t_net_eventfd
+          make -C dm/host/tests GAME="$GAME" -j3 build/t_net_loopback build/t_net_eventfd build/t_net_trace
       - name: Run network tests
         run: |
           status=0
           dm/host/tests/build/t_net_loopback || status=1
           dm/host/tests/build/t_net_eventfd || status=1
+          dm/host/tests/build/t_net_trace || status=1
           exit $status
